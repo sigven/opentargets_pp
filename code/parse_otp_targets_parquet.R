@@ -1,4 +1,4 @@
-release <- '2026.09'
+release <- '2026.12'
 
 ####---- GENE CROSSREF----####
 gene_oncox <- list()
@@ -124,66 +124,6 @@ for(parquet_fname in parquet_files){
       df$function_description <- NA
     }
     
-    tractability <- stats::setNames(as.list(rep("", 3)), c("SM", "AB", "PR"))
-    
-    if (is.list(target_item$tractability) && length(target_item$tractability) > 0) {
-      # Keep only non-empty data.frames
-      dfs <- Filter(function(x) is.data.frame(x) && nrow(x) > 0, target_item$tractability)
-      
-      if (length(dfs) > 0) {
-        # Combine into one data.frame
-        all_tract <- do.call(rbind, dfs)
-        
-        # Process each modality (SM, AB, PR)
-        for (t in names(tractability)) {
-          ids <- all_tract$id[all_tract$modality == t & all_tract$value == TRUE]
-          if (length(ids) > 0) {
-            tractability[[t]] <- paste(ids, collapse = " <b>|</b> ")
-          }
-        }
-      }
-    }
-    
-    for(t in c('SM','AB','PR')){
-      if(tractability[[t]] == ""){
-        df[paste0(t,'_tractability_support')] <- ""
-        df[paste0(t,'_tractability_category')] <- "Unknown"
-      }else{
-        df[paste0(t,'_tractability_support')] <- stringr::str_replace(
-          tractability[[t]],"^ <b>\\|</b> ","")
-        df[paste0(t,'_tractability_category')] <- "Unknown"
-        if(stringr::str_detect(
-          tractability[[t]],
-          "Phase 1 Clinical|Approved Drug|Advanced Clinical")){
-          df[paste0(t,'_tractability_category')] <- "Clinical_Precedence"
-        }
-        else if(stringr::str_detect(
-          tractability[[t]],
-          "UniProt loc high conf|GO CC high conf")){
-          df[paste0(t,'_tractability_category')] <- 
-            "Predicted_Tractable_High_confidence"
-        }
-        else if(stringr::str_detect(
-          tractability[[t]],
-          "Structure with Ligand|High-Quality Ligand|High-Quality Pocker")){
-          df[paste0(t,'_tractability_category')] <- 
-            "Discovery_Precedence"
-        }
-        else if(stringr::str_detect(
-          tractability[[t]],
-          "Med-Quality Pocket|Druggable Family")){
-          df[paste0(t,'_tractability_category')] <- "Predicted_Tractable"
-        }
-        else if(stringr::str_detect(
-          tractability[[t]],
-          "UniProt loc med conf|UniProt SigP or TMHMM|Human Protein Atlas loc|GO CC med conf")){
-          df[paste0(t,'_tractability_category')] <- 
-            "Predicted_Tractable_Medium_to_low_confidence"
-        }
-        
-      }
-    }
-    
     df$cancer_hallmark_function_summary <- NA
     df$cancer_hallmark_role <- NA
     df$cancer_hallmark <- NA
@@ -301,6 +241,80 @@ for(parquet_fname in parquet_files){
 }
 
 
+####---- TARGET TRACTABILITY ----####
+## As of the 2026.12 release, tractability no longer sits nested within the
+## target parquet - it is its own dataset: one row per target x modality x
+## category, with a boolean `value`. We collapse the TRUE categories per
+## target/modality back into the same support string + category summary the
+## old nested-struct code produced.
+
+classify_tractability <- function(support){
+  category <- "Unknown"
+  if(stringr::str_detect(
+    support,
+    "Phase 1 Clinical|Approved Drug|Advanced Clinical")){
+    category <- "Clinical_Precedence"
+  }
+  else if(stringr::str_detect(
+    support,
+    "UniProt loc high conf|GO CC high conf")){
+    category <- "Predicted_Tractable_High_confidence"
+  }
+  else if(stringr::str_detect(
+    support,
+    "Structure with Ligand|High-Quality Ligand|High-Quality Pocker")){
+    category <- "Discovery_Precedence"
+  }
+  else if(stringr::str_detect(
+    support,
+    "Med-Quality Pocket|Druggable Family")){
+    category <- "Predicted_Tractable"
+  }
+  else if(stringr::str_detect(
+    support,
+    "UniProt loc med conf|UniProt SigP or TMHMM|Human Protein Atlas loc|GO CC med conf")){
+    category <- "Predicted_Tractable_Medium_to_low_confidence"
+  }
+  category
+}
+
+tract_basepath <- file.path(here::here(), "data",
+                            release, "target_tractability")
+tract_parquet_files <- sort(
+  list.files(tract_basepath, pattern = ".parquet",
+             all.files = T, full.names = T))
+
+OT_tractability_raw <- data.frame()
+
+for(parquet_fname in tract_parquet_files){
+  OT_tractability_raw <- OT_tractability_raw |>
+    dplyr::bind_rows(arrow::read_parquet(parquet_fname))
+}
+
+OT_target_tractability <- OT_tractability_raw |>
+  dplyr::filter(modality %in% c("SM", "AB", "PR"), value == TRUE) |>
+  dplyr::group_by(target_ensembl_gene_id = targetId, modality) |>
+  dplyr::summarise(
+    support = paste(category, collapse = " <b>|</b> "),
+    .groups = "drop") |>
+  tidyr::pivot_wider(
+    names_from = modality,
+    values_from = support,
+    names_glue = "{modality}_tractability_support")
+
+for(t in c('SM','AB','PR')){
+  col_support <- paste0(t, '_tractability_support')
+  if(!col_support %in% names(OT_target_tractability)){
+    OT_target_tractability[[col_support]] <- NA_character_
+  }
+  OT_target_tractability[[col_support]] <- dplyr::coalesce(
+    OT_target_tractability[[col_support]], "")
+  OT_target_tractability[[paste0(t,'_tractability_category')]] <-
+    vapply(OT_target_tractability[[col_support]],
+           classify_tractability, character(1))
+}
+
+
 # Remove duplicates
 duplicate_symbols <- as.data.frame(
   OT_target |> 
@@ -317,6 +331,15 @@ entries_for_removal <- duplicate_symbols |>
 
 OT_target_clean <- OT_target |>
   dplyr::anti_join(entries_for_removal) |>
+  dplyr::left_join(OT_target_tractability, by = "target_ensembl_gene_id") |>
+  dplyr::mutate(
+    dplyr::across(
+      dplyr::ends_with("_tractability_support"),
+      ~ dplyr::coalesce(., "")),
+    dplyr::across(
+      dplyr::ends_with("_tractability_category"),
+      ~ dplyr::coalesce(., "Unknown"))
+  ) |>
   dplyr::mutate(
     AB_tractability_category =
       factor(AB_tractability_category,

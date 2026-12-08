@@ -1,6 +1,6 @@
 #!/usr/local/bin/Rscript
 
-release <- '2026.09'
+release <- '2026.12'
 
 OT_datasets <- list()
 OT_datasets[['molecule']] <- data.frame()
