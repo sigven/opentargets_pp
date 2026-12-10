@@ -393,6 +393,9 @@ for(parquet_fname in ess_parquet_files){
   ess_summary <- ess_data |>
     tidyr::unnest(depMapEssentiality, keep_empty = TRUE) |>
     tidyr::unnest(screens, keep_empty = TRUE) |>
+    ## the same gene/cell line pair may be listed more than once (identical
+    ## values, seen in 26.12); count each cell line only once per gene
+    dplyr::distinct(targetId, depmapId, .keep_all = TRUE) |>
     dplyr::group_by(target_ensembl_gene_id = targetId) |>
     dplyr::summarise(
       target_is_essential = any(isEssential %in% TRUE),
